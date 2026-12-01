@@ -118,18 +118,23 @@ public class DeviceFragment extends Fragment {
     private void updateLinkStatus() {
         String host = serverInput != null ? text(serverInput) : "";
         String token = tokenInput != null ? text(tokenInput) : "";
-        if (host.isEmpty() || token.isEmpty()) {
-            host = SettingsDialog.unifiedHost(requireContext());
-            token = SettingsDialog.unifiedToken(requireContext());
-        }
-        if (!host.isEmpty() && !token.isEmpty()) {
-            linkStatus.setText(getString(R.string.device_linked, host));
+        // Always keep the config panel visible so a fresh install can link.
+        if (remotePanel != null) remotePanel.setVisibility(View.VISIBLE);
+        // Fall back to persisted settings for the status/scan gate, but don't
+        // hide the inputs — the user needs them to change or clear a link.
+        String effectiveHost = host.isEmpty() ? SettingsDialog.unifiedHost(requireContext()) : host;
+        String effectiveToken = token.isEmpty() ? SettingsDialog.unifiedToken(requireContext()) : token;
+        if (!effectiveHost.isEmpty() && !effectiveToken.isEmpty()) {
+            String effective = UnifiedClient.normalizeHost(effectiveHost);
+            String status = getString(R.string.device_linked, effective);
+            if (UnifiedClient.isCleartextUrl(effective)) {
+                status = status + "\n" + getString(R.string.insecure_http_warning);
+            }
+            linkStatus.setText(status);
             scanRemoteBtn.setEnabled(true);
-            remotePanel.setVisibility(View.VISIBLE);
         } else {
             linkStatus.setText(R.string.device_unlinked);
             scanRemoteBtn.setEnabled(false);
-            remotePanel.setVisibility(View.GONE);
         }
     }
 
@@ -173,11 +178,11 @@ public class DeviceFragment extends Fragment {
                     android.widget.Toast.LENGTH_SHORT).show();
             return;
         }
-        if (!host.startsWith("http://") && !host.startsWith("https://")) {
-            host = "http://" + host;
-        }
+        // Schemeless hosts use https; an explicit http:// is preserved and
+        // already warned about in the link status above. One normalizer is
+        // shared with the client and the Frida tab so the URLs cannot drift.
         // The lambda below needs effectively final values.
-        final String serverUrl = host;
+        final String serverUrl = UnifiedClient.normalizeHost(host);
         final String authToken = token;
 
         scanRemoteBtn.setEnabled(false);

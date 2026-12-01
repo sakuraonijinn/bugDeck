@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build and test BugDeck CLI. No Android SDK required.
-set -e
+set -eo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT="$HERE"
@@ -66,7 +66,9 @@ for t in CoreTest WireTest DorkTest ProviderTest CancelTest; do
   printf "  %-13s " "$t"
   # Each suite opens real sockets; a leaked non-daemon thread would hang the
   # build forever instead of failing it, so give each one a hard ceiling.
-  if timeout 180 java -cp "$OUT" "$t" 2>&1 | tail -1 | tee "$OUT/.last"; then :; fi
+  # Fixture-based suites resolve notes/fixtures relative to cwd; run from the
+  # repo root so `sh /path/to/build.sh` works from anywhere.
+  if (cd "$HERE" && timeout 180 java -cp "$OUT" "$t" 2>&1 | tail -1 | tee "$OUT/.last"); then :; fi
   grep -q "FAIL=0" "$OUT/.last" || FAILED=1
 done
 [ "$FAILED" -eq 0 ] || { echo "TESTS FAILED"; exit 1; }

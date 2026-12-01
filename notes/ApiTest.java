@@ -27,8 +27,7 @@ public class ApiTest {
 
     /** Present on desktop JVM, needs API 26+ on Android. */
     static final String[] NEEDS_26 = {
-        "java/util/Base64",
-        "java/nio/charset/StandardCharsets"
+        "java/util/Base64"
     };
 
     public static void main(String[] args) throws Exception {
@@ -51,13 +50,20 @@ public class ApiTest {
                             + "  references " + banned + " (not on Android)");
                 } else pass++;
             }
+            for (String needed : NEEDS_26) {
+                if (bytes.contains(needed)) {
+                    fail++;
+                    System.out.println("  FAIL " + f.getName()
+                            + "  references " + needed + " (needs API 26, minSdk is 21)");
+                } else pass++;
+            }
         }
 
-        // StandardCharsets is fine (API 19, below minSdk 24) but report it so the
-        // constraint stays visible rather than implicit
+        // StandardCharsets is API 19, so it is safe at minSdk 21; report it
+        // so the constraint stays visible rather than implicit.
         System.out.println();
         System.out.println("API 19+ classes permitted: java.nio.charset.StandardCharsets");
-        System.out.println("(minSdk 24 target; these are the only 'modern' classes in use)");
+        System.out.println("(minSdk 21 target; these are the only 'modern' classes in use)");
 
         System.out.println();
         System.out.println("================  PASS=" + pass + "  FAIL=" + fail);

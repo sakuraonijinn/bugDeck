@@ -85,13 +85,21 @@ public final class Signature {
         "request unsuccessful\\. incapsula",
         "web application firewall",
         "\\bray id\\b",
-        "captcha|recaptcha",
+        // A bare "captcha" appears on ordinary login pages and help text.
+        // Require challenge/verification wording instead.
+        "captcha[^<]{0,80}(challenge|verification|verify)",
+        "(verify|confirm) you( are|'re)? (a )?human",
+        "(are|r) you a robot",
+        // Bounded and text-only: an ordinary login page may load reCAPTCHA
+        // and say "verify" far away in a link. A challenge interstitial says
+        // so next to the widget itself.
+        "recaptcha[^<]{0,80}(challenge|verification|verify you|expired)",
     };
 
     // ---- soft 404 / catch-all markers (for admin panel discovery) -------
 
     private static final String[] SOFT404 = {
-        "404", "not found", "page (does not|doesn't) not exist",
+        "404", "not found", "page (does not|doesn't) exist",
         "no longer available", "page you.*looking for",
         "the requested url was not found",
         "under construction", "coming soon", "maintenance",
@@ -220,12 +228,16 @@ public final class Signature {
     }
 
     public static Verdict judgeAdminPath(int status, String body) {
+        // A real login form is a positive signal. Check it before the WAF
+        // markers so a login page that mentions "captcha" is not reported as
+        // inconclusive.
+        if (status >= 200 && status < 300 && hasLoginForm(body)) return Verdict.VULNERABLE;
         // A WAF interstitial served with 200 is NOT a found panel. This was a
         // major false-positive source: every wordlist entry on a Cloudflare-
         // protected host returned 200 with a challenge page.
         if (matchWaf(body) != null) return Verdict.BLOCKED;
         if (status >= 200 && status < 300) {
-            if (isSoft404(status, body) && !hasLoginForm(body)) return Verdict.NOT_VULNERABLE;
+            if (isSoft404(status, body)) return Verdict.NOT_VULNERABLE;
             return Verdict.VULNERABLE;
         }
         if (status >= 300 && status < 400) return Verdict.BLOCKED; // redirect: report, don't follow

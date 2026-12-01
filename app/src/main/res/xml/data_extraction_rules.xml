@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <!-- Android 12+ cloud backup and device-to-device transfer. Credentials
+         are excluded in both paths; allowBackup=false remains authoritative. -->
+    <cloud-backup>
+        <exclude domain="sharedpref" path="bugdeck.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="bugdeck.xml" />
+    </device-transfer>
+</data-extraction-rules>

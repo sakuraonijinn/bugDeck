@@ -76,6 +76,23 @@ public class WireTest {
             if (tok == null || !tok.equals("SECRET")) { send(ex, 401, "no token", "application/json"); return; }
             send(ex, 200, "{\"web\":{\"results\":[{\"url\":\"https://secret.example/a\"}]}}", "application/json");
         });
+        // A different hostname on the same socket is a different origin.
+        route("/cross-origin", ex -> {
+            ex.getResponseHeaders().add("Location", "http://localhost:" + port + "/cross-dest");
+            send(ex, 302, "", "text/html");
+        });
+        route("/cross-dest", ex -> {
+            String tok = ex.getRequestHeaders().getFirst("X-Auth-Token");
+            send(ex, 200, tok == null ? "clean" : "leaked:" + tok, "text/plain");
+        });
+        route("/same-origin", ex -> {
+            ex.getResponseHeaders().add("Location", "/same-dest");
+            send(ex, 302, "", "text/html");
+        });
+        route("/same-dest", ex -> {
+            String tok = ex.getRequestHeaders().getFirst("X-Auth-Token");
+            send(ex, 200, "SECRET".equals(tok) ? "kept" : "dropped", "text/plain");
+        });
         route("/dorkpage1", ex -> send(ex, 200,
                 "{\"web\":{\"results\":["
                 + "{\"url\":\"https://x.example/1\"},{\"url\":\"https://x.example/2\"}]}}",
@@ -163,6 +180,20 @@ public class WireTest {
         long t0 = System.currentTimeMillis();
         Fetcher.Fetch loop = Fetcher.get(base + "/loop", loopOpts);
         ok("redirect loop terminates", System.currentTimeMillis() - t0 < 15000);
+
+        System.out.println();
+        System.out.println("-- Fetcher: credentials stay on their origin --");
+        Fetcher.Opts crossing = new Fetcher.Opts();
+        crossing.followRedirects = true;
+        crossing.headers.put("X-Auth-Token", "SECRET");
+        Fetcher.Fetch crossed = Fetcher.get(base + "/cross-origin", crossing);
+        eq("cross-origin redirect drops the token", crossed.body, "clean");
+
+        Fetcher.Opts staying = new Fetcher.Opts();
+        staying.followRedirects = true;
+        staying.headers.put("X-Auth-Token", "SECRET");
+        Fetcher.Fetch stayed = Fetcher.get(base + "/same-origin", staying);
+        eq("same-origin redirect keeps the token", stayed.body, "kept");
 
         System.out.println();
         System.out.println("-- Fetcher: input validation --");

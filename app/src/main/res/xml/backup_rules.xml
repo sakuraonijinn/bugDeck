@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- allowBackup=false in the manifest is the primary control. These rules
+         are defence in depth: if backup is ever re-enabled, API keys and the
+         bugXhunter token must still never leave the device. -->
+    <exclude domain="sharedpref" path="bugdeck.xml" />
+</full-backup-content>

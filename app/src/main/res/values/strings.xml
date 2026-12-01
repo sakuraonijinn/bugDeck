@@ -31,7 +31,7 @@
     <string name="frida_connected">Connected to %1$s</string>
     <string name="frida_error_url_required">Error: server URL required</string>
     <string name="frida_server_hint">bugXhunter server URL</string>
-    <string name="frida_server_url_hint">http://10.0.0.1:7080</string>
+    <string name="frida_server_url_hint">https://10.0.0.1:7080</string>
     <string name="frida_token_hint">Auth token</string>
     <string name="frida_token_from_config">from bugXhunter config.json</string>
     <string name="frida_web_ui">Web UI</string>
@@ -145,4 +145,7 @@
     <string name="device_scan_error">Error: %1$s</string>
     <string name="device_findings">Findings</string>
     <string name="device_remote_no_results">Remote device returned no results</string>
+
+    <!-- transport security: shown whenever the effective URL is http:// -->
+    <string name="insecure_http_warning">WARNING: this server uses http:// so the auth token and results travel unencrypted. Use https:// except for a trusted local test server.</string>
 </resources>

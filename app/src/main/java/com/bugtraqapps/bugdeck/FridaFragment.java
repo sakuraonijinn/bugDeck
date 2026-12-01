@@ -10,6 +10,7 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Toast;
@@ -23,7 +24,6 @@ import com.google.android.material.card.MaterialCardView;
 import com.google.android.material.textfield.TextInputEditText;
 import com.google.android.material.textfield.TextInputLayout;
 
-import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -88,12 +88,28 @@ public class FridaFragment extends Fragment {
         fridaWebView = new WebView(requireContext());
         fridaWebView.getSettings().setJavaScriptEnabled(true);
         fridaWebView.getSettings().setDomStorageEnabled(true);
-        fridaWebView.getSettings().setAllowFileAccess(true);
-        fridaWebView.getSettings().setAllowContentAccess(true);
+        fridaWebView.getSettings().setAllowFileAccess(false);
+        fridaWebView.getSettings().setAllowContentAccess(false);
         fridaWebView.setWebViewClient(new WebViewClient() {
             @Override
+            public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                // Keep the authenticated UI on the configured origin. A
+                // host-only check would let https://server redirect to
+                // http://server:8080 and still look "local".
+                if ("about:blank".equalsIgnoreCase(url.trim())) return false;
+                return !UnifiedClient.isSameOrigin(savedHost, url);
+            }
+
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view,
+                                                    WebResourceRequest request) {
+                return shouldOverrideUrlLoading(view, request.getUrl().toString());
+            }
+
+            @Override
             public void onPageFinished(WebView view, String url) {
-                setStatus(getString(R.string.frida_connected, savedHost));
+                setStatus(connectionStatus(
+                        getString(R.string.frida_connected, savedHost)));
             }
         });
         webViewHolder.addView(fridaWebView, new LinearLayout.LayoutParams(
@@ -140,6 +156,8 @@ public class FridaFragment extends Fragment {
         tokenInput = new TextInputEditText(requireContext());
         tokenInput.setHint(getString(R.string.frida_token_from_config));
         tokenInput.setSingleLine(true);
+        tokenInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
         String savedToken = SettingsDialog.unifiedToken(requireContext());
         if (savedToken != null && !savedToken.trim().isEmpty()) {
             tokenInput.setText(savedToken.trim());
@@ -321,14 +339,15 @@ public class FridaFragment extends Fragment {
             setStatus(getString(R.string.frida_error_url_required));
             return;
         }
-        if (!savedHost.startsWith("http://") && !savedHost.startsWith("https://")) {
-            savedHost = "http://" + savedHost;
-        }
+        // Schemeless hosts default to https; an explicit http:// is kept as
+        // typed and flagged in every status message below. The shared helper
+        // keeps this URL identical to the one the Device tab and client use.
+        savedHost = UnifiedClient.normalizeHost(savedHost);
         // The Device tab talks to the same server, so remember it.
         SettingsDialog.saveUnified(requireContext(), savedHost, savedToken);
         client = new UnifiedClient(savedHost, savedToken, 15000);
 
-        setStatus(getString(R.string.frida_connecting));
+        setStatus(connectionStatus(getString(R.string.frida_connecting)));
         connectBtn.setEnabled(false);
 
         io.execute(() -> {
@@ -343,7 +362,8 @@ public class FridaFragment extends Fragment {
                 disconnectBtn.setEnabled(true);
                 webUiBtn.setEnabled(true);
                 runBtn.setEnabled(true);
-                setStatus(getString(R.string.frida_status, savedHost));
+                setStatus(connectionStatus(
+                        getString(R.string.frida_status, savedHost)));
                 if (devicesJson != null) {
                     populateDevices(devicesJson);
                 }
@@ -375,7 +395,11 @@ public class FridaFragment extends Fragment {
             return;
         }
         webViewHolder.setVisibility(View.VISIBLE);
-        fridaWebView.loadUrl(savedHost + "/frida/page?token=" + savedToken);
+        // The server validates X-Auth-Token and injects it into the served
+        // page, so no credential has to appear in the URL.
+        java.util.Map<String, String> headers = new java.util.HashMap<>();
+        headers.put("X-Auth-Token", savedToken);
+        fridaWebView.loadUrl(savedHost + "/frida/page", headers);
     }
 
     private void refreshDevices() {
@@ -396,26 +420,10 @@ public class FridaFragment extends Fragment {
     }
 
     private void populateDevices(String json) {
+        // The parser is in UnifiedClient so the contract test can assert the
+        // {"devices": [...]} shape without needing an Android Fragment.
         deviceIds.clear();
-        try {
-            JSONArray arr = new JSONArray(json);
-            for (int i = 0; i < arr.length(); i++) {
-                Object item = arr.get(i);
-                if (item instanceof JSONObject) {
-                    JSONObject o = (JSONObject) item;
-                    String id = o.optString("id", o.optString("device", ""));
-                    if (!id.isEmpty()) {
-                        deviceIds.add(id);
-                    }
-                } else {
-                    deviceIds.add(String.valueOf(item));
-                }
-            }
-        } catch (JSONException e) {
-            // A body that is not a JSON array is not a device list.
-            setStatus(getString(R.string.frida_no_devices));
-            return;
-        }
+        deviceIds.addAll(UnifiedClient.parseDeviceIds(json));
         ArrayAdapter<String> adapter = new ArrayAdapter<>(
                 requireContext(), android.R.layout.simple_spinner_item, deviceIds);
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
@@ -452,8 +460,9 @@ public class FridaFragment extends Fragment {
             return;
         }
         runBtn.setEnabled(false);
+        final String device = selectedDevice();
         io.execute(() -> {
-            final String response = client.fridaExecuteScript(script, process);
+            final String response = client.fridaExecuteScript(script, process, device);
             requireActivity().runOnUiThread(() -> {
                 runBtn.setEnabled(true);
                 appendOutput(response);
@@ -523,6 +532,17 @@ public class FridaFragment extends Fragment {
         } catch (JSONException e) {
             outputText.setText(response);
         }
+    }
+
+    /**
+     * Status text shown to the operator. When the effective URL is http://,
+     * append the visible warning so the token and script output are never
+     * treated as private without the operator having seen that choice.
+     */
+    private String connectionStatus(String message) {
+        return UnifiedClient.isCleartextUrl(savedHost)
+                ? message + "\n" + getString(R.string.insecure_http_warning)
+                : message;
     }
 
     private void setStatus(String text) {

@@ -11,78 +11,52 @@ on:
         options:
           - railway
           - render
-          - docker
+          - manual
+
+permissions:
+  contents: read
 
 jobs:
-  deploy:
-    name: Deploy to ${{ github.event.inputs.platform }}
+  deploy-guide:
+    name: Deployment guide (${{ github.event.inputs.platform }})
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-        if: github.event.inputs.platform == 'docker'
-
-      - name: Build Docker image
-        if: github.event.inputs.platform == 'docker'
-        uses: docker/build-push-action@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
-          context: bugxhunter
-          push: false
-          tags: bugxhunter:latest
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          persist-credentials: false
 
-      - name: Deploy to Railway
-        if: github.event.inputs.platform == 'railway'
-        run: |
-          echo "Deploy to Railway:"
-          echo "1. Go to https://railway.com"
-          echo "2. Click 'New Project'"
-          echo "3. Choose 'Dockerfile from repo'"
-          echo "4. Select your repo"
-          echo "5. Dockerfile path: bugxhunter/Dockerfile"
-          echo "6. Deploy!"
-          echo ""
-          echo "Your URL will be: https://bugxhunter-<random>.railway.app"
-
-      - name: Deploy to Render
-        if: github.event.inputs.platform == 'render'
-        run: |
-          echo "Deploy to Render:"
-          echo "1. Go to https://render.com"
-          echo "2. Click 'New Web Service'"
-          echo "3. Connect your GitHub repo"
-          echo "4. Set:"
-          echo "   - Build Command: (none, use Dockerfile)"
-          echo "   - Dockerfile path: bugxhunter/Dockerfile"
-          echo "   - Port: 7080"
-          echo "5. Deploy!"
-          echo ""
-          echo "Your URL will be: https://bugxhunter.onrender.com"
-
+      # This workflow intentionally does not deploy: it prints the operator
+      # checklist. It must not print a token or pipe a remote script into a
+      # shell, both of which turned a manual "guide" into a credential leak
+      # and an unreviewed code-execution path.
       - name: Show deployment instructions
+        env:
+          PLATFORM: ${{ github.event.inputs.platform }}
         run: |
-          echo "=== BugXhunter Deployment Complete ==="
-          echo ""
-          echo "After deploying, configure BugDeck:"
-          echo "  Server URL: <your-deployed-url>:7080"
-          echo "  Auth token: testtoken12345"
-          echo ""
-          echo "Test the server:"
-          echo "  curl -H 'X-Auth-Token: testtoken12345' <your-deployed-url>:7080/status"
-          echo ""
-          echo "=== Quick Start Commands ==="
-          echo ""
-          echo "# Railway:"
-          echo "curl -fsSL https://railway.com/new.sh | sh"
-          echo "railway new bugxhunter"
-          echo "railway add dockerfile --path bugxhunter/Dockerfile"
-          echo "railway up"
-          echo ""
-          echo "# Render:"
-          echo "curl -fsSL https://render.com/docs/deploy-php-github | sh"
-          echo "# Or use the web UI at render.com"
+          set -euo pipefail
+          echo "=== BugXhunter deployment checklist ==="
+          echo
+          echo "1. Deploy bugXhunter from a reviewed commit/tag, not a moving branch."
+          echo "2. Generate AUTH_TOKEN with 'openssl rand -hex 16' on the server."
+          echo "   Store it in a 0600 file or the platform's secret store."
+          echo "   Never paste it into a workflow log, chat, or URL."
+          echo "3. Terminate TLS at the platform (or a reverse proxy). The app"
+          echo "   defaults schemeless hosts to https:// and warns on http://."
+          echo "4. In BugDeck, enter the https:// URL and the same token."
+          echo
+          case "$PLATFORM" in
+            railway)
+              echo "Railway: https://docs.railway.com/guides/dockerfiles"
+              echo "Set AUTH_TOKEN as a Railway variable; do not bake it into the image."
+              ;;
+            render)
+              echo "Render: https://render.com/docs/deploy-an-image"
+              echo "Set AUTH_TOKEN as a Render secret env var; keep the port private."
+              ;;
+            manual)
+              echo "Manual: copy the reviewed bugxhunter/ tree to your host,"
+              echo "install uvicorn/starlette/aiohttp, and run it behind TLS on loopback."
+              ;;
+          esac

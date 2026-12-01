@@ -75,6 +75,18 @@ public class CoreTest {
         check("generic 'Syntax error' alone NOT matched",
             Signature.matchDbError("some syntax error occurred") != null, false);
         check("waf matched", Signature.matchWaf("Checking your browser before accessing") != null, true);
+        check("plain recaptcha mention is not a WAF",
+            Signature.matchWaf("<script src='recaptcha.js'></script><p>Please verify your email</p>") == null, true);
+        check("recaptcha challenge is a WAF",
+            Signature.matchWaf("Recaptcha verification required") != null, true);
+        check("login form with recaptcha is still a panel",
+            Signature.judgeAdminPath(200,
+                "<form action='/login'><input type=password name=password></form>"
+                + "<script src='recaptcha.js'></script>") == Verdict.VULNERABLE, true);
+        check("same origin compares scheme and port",
+            Origin.same("https://example.test:7080/", "https://EXAMPLE.test:7080/x"), true);
+        check("scheme change is a different origin",
+            Origin.same("https://example.test", "http://example.test"), false);
         check("normalize strips tags", Signature.normalize("<b>hi</b> there"), "hi there");
 
         System.out.println("\n-- SQLi differential (the big one) --");

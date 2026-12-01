@@ -2,6 +2,19 @@ plugins {
     id 'com.android.application'
 }
 
+// Release signing material is supplied at build time, never committed. Each
+// value may come from a Gradle property (-PNAME=value) or an environment
+// variable. Debug builds deliberately keep using the debug keystore.
+def releaseSigning = [
+    storeFile:     project.findProperty('RELEASE_STORE_FILE')     ?: System.getenv('RELEASE_STORE_FILE'),
+    storePassword: project.findProperty('RELEASE_STORE_PASSWORD') ?: System.getenv('RELEASE_STORE_PASSWORD'),
+    keyAlias:      project.findProperty('RELEASE_KEY_ALIAS')      ?: System.getenv('RELEASE_KEY_ALIAS'),
+    keyPassword:   project.findProperty('RELEASE_KEY_PASSWORD')   ?: System.getenv('RELEASE_KEY_PASSWORD')
+]
+def missingReleaseSigning = releaseSigning.findAll { key, value ->
+    value == null || value.toString().trim().isEmpty()
+}.keySet().toList()
+
 android {
     namespace 'com.bugtraqapps.bugdeck'
     compileSdk 34
@@ -14,15 +27,33 @@ android {
         versionName "1.0"
     }
 
+    signingConfigs {
+        release {
+            // Populated only when every value is present. A partial config
+            // would fail at packaging time with a cryptic AGP error, so the
+            // task-graph check below names the missing values instead.
+            if (missingReleaseSigning.isEmpty()) {
+                storeFile file(releaseSigning.storeFile.toString())
+                storePassword releaseSigning.storePassword.toString()
+                keyAlias releaseSigning.keyAlias.toString()
+                keyPassword releaseSigning.keyPassword.toString()
+            }
+        }
+    }
+
     buildTypes {
         debug {
             minifyEnabled false
+            // Debug builds are intentionally signed with the debug keystore.
+            signingConfig signingConfigs.debug
         }
         release {
             minifyEnabled true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            // signed with the debug keystore so the build is installable as-is
-            signingConfig signingConfigs.debug
+            // No fallback to the debug keystore: a release needs a real key.
+            if (missingReleaseSigning.isEmpty()) {
+                signingConfig signingConfigs.release
+            }
         }
     }
 
@@ -52,4 +83,24 @@ dependencies {
     implementation 'androidx.constraintlayout:constraintlayout:2.1.4'
     // No jsoup: the core parses HTML with regex on purpose, so it stays inside
     // the ApiTest "no desktop-only APIs" guarantee. See core/HtmlLinks.java.
+}
+
+// Fail clearly only when a release artifact is actually requested. CI's
+// assembleDebug must keep working with no signing secrets on the machine.
+gradle.taskGraph.whenReady { graph ->
+    def wantsRelease = graph.allTasks.any { task ->
+        task.project == project && task.name.toLowerCase(java.util.Locale.ROOT).contains('release')
+    }
+    if (!wantsRelease) return
+
+    if (!missingReleaseSigning.isEmpty()) {
+        throw new GradleException("Release signing is not configured. Missing: "
+                + missingReleaseSigning.join(', ') + ". Set RELEASE_STORE_FILE, "
+                + "RELEASE_STORE_PASSWORD, RELEASE_KEY_ALIAS and RELEASE_KEY_PASSWORD "
+                + "as Gradle properties (-P...) or environment variables.")
+    }
+    File keystore = file(releaseSigning.storeFile.toString())
+    if (!keystore.isFile()) {
+        throw new GradleException("Release keystore not found: " + keystore.absolutePath)
+    }
 }

@@ -16,8 +16,16 @@ import com.google.android.material.textfield.TextInputEditText;
  *
  * <p>Brave and Google keys are secrets, so they are kept in private
  * SharedPreferences rather than in a world-readable file or in the dork
- * provider's URL. The keyless engines (bing/ddg/mojeek/startpage/searxng)
- * need nothing here, which is why the tab works with a fresh install.
+ * provider's URL. Secrets are trimmed on read and write and are never logged:
+ * logcat is not a secret store. The keyless engines (bing/ddg/mojeek/
+ * startpage/searxng) need nothing here, which is why the tab works with a
+ * fresh install.
+ *
+ * <p>EncryptedSharedPreferences (androidx.security:security-crypto) needs
+ * AndroidKeyStore KeyGenParameterSpec, i.e. minSdk 23, while this app supports
+ * API 21; adding it here would break those devices. Auto Backup is therefore
+ * disabled in the manifest (plus backup rules that exclude this file) instead
+ * of letting the preference file be copied to the cloud or a new phone.
  */
 public final class SettingsDialog {
 
@@ -36,13 +44,13 @@ public final class SettingsDialog {
         return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
-    public static String braveKey(Context c)  { return prefs(c).getString(K_BRAVE, ""); }
-    public static String googleKey(Context c) { return prefs(c).getString(K_GOOGLE, ""); }
-    public static String cseId(Context c)     { return prefs(c).getString(K_CX, ""); }
+    public static String braveKey(Context c)  { return stored(c, K_BRAVE); }
+    public static String googleKey(Context c) { return stored(c, K_GOOGLE); }
+    public static String cseId(Context c)     { return stored(c, K_CX); }
 
     public static String userAgent(Context c) {
-        String ua = prefs(c).getString(K_UA, "");
-        return (ua == null || ua.trim().isEmpty()) ? Fetcher.DEFAULT_UA : ua.trim();
+        String ua = stored(c, K_UA);
+        return ua.isEmpty() ? Fetcher.DEFAULT_UA : ua;
     }
 
     public static int timeoutMs(Context c) {
@@ -50,8 +58,17 @@ public final class SettingsDialog {
         return (t < 1000 || t > 120000) ? 8000 : t;
     }
 
-    public static String unifiedHost(Context c) { return prefs(c).getString(K_UNIFIED_HOST, ""); }
-    public static String unifiedToken(Context c) { return prefs(c).getString(K_UNIFIED_TOKEN, ""); }
+    public static String unifiedHost(Context c) { return stored(c, K_UNIFIED_HOST); }
+    public static String unifiedToken(Context c) { return stored(c, K_UNIFIED_TOKEN); }
+
+    /**
+     * Read and trim a stored value. No logging here or anywhere else in this
+     * class: even a debug log line would leak the token to logcat readers.
+     */
+    private static String stored(Context c, String key) {
+        String value = prefs(c).getString(key, "");
+        return value == null ? "" : value.trim();
+    }
 
     /**
      * Save the server address and token.
@@ -82,9 +99,9 @@ public final class SettingsDialog {
         final TextInputEditText cx     = v.findViewById(R.id.set_cx);
         final TextInputEditText ua     = v.findViewById(R.id.set_ua);
 
-        brave.setText(p.getString(K_BRAVE, ""));
-        google.setText(p.getString(K_GOOGLE, ""));
-        cx.setText(p.getString(K_CX, ""));
+        brave.setText(stored(activity, K_BRAVE));
+        google.setText(stored(activity, K_GOOGLE));
+        cx.setText(stored(activity, K_CX));
         ua.setText(userAgent(activity));
 
         new AlertDialog.Builder(activity)

@@ -38,6 +38,15 @@ public final class Fetcher {
     public static final int DEFAULT_MAX_REDIRECTS = 5;
 
     /**
+     * Credentials are scoped to one origin. A 302 to a different origin must
+     * not replay them, or a hostile/compromised endpoint can harvest the
+     * operator's token by redirecting the client to itself.
+     */
+    private static final String[] CREDENTIAL_HEADERS = {
+        "authorization", "proxy-authorization", "x-auth-token", "cookie"
+    };
+
+    /**
      * Per-request settings. A plain {@code get(url, ua, timeoutMs)} overload is
      * kept for the scanners, which need none of this.
      */
@@ -122,9 +131,12 @@ public final class Fetcher {
 
         String current = start;
         boolean everRedirected = false;
+        // Per-hop options: credentials survive same-origin redirects, but are
+        // dropped for good as soon as the redirect leaves the origin.
+        Opts hopOpts = o;
 
         for (int hop = 0; ; hop++) {
-            Fetch one = single(current, o);
+            Fetch one = single(current, hopOpts);
             if (one.failure != null) return one;
 
             if (!one.redirected) {
@@ -150,8 +162,36 @@ public final class Fetcher {
                         one.location, one.contentType);
             }
             everRedirected = true;
+            hopOpts = withoutCredentials(current, next, hopOpts);
             current = next;
         }
+    }
+
+    /**
+     * Copy the options for the next hop. Credentials are kept on the same
+     * origin and removed for a cross-origin redirect, including later hops.
+     */
+    private static Opts withoutCredentials(String from, String to, Opts source) {
+        if (Origin.same(from, to)) return source;
+        Opts copy = new Opts();
+        copy.timeoutMs = source.timeoutMs;
+        copy.userAgent = source.userAgent;
+        copy.followRedirects = source.followRedirects;
+        copy.maxRedirects = source.maxRedirects;
+        for (Map.Entry<String, String> e : source.headers.entrySet()) {
+            if (!isCredentialHeader(e.getKey())) {
+                copy.headers.put(e.getKey(), e.getValue());
+            }
+        }
+        return copy;
+    }
+
+    private static boolean isCredentialHeader(String name) {
+        if (name == null) return false;
+        for (String credential : CREDENTIAL_HEADERS) {
+            if (credential.equalsIgnoreCase(name.trim())) return true;
+        }
+        return false;
     }
 
     /**
@@ -267,7 +307,7 @@ public final class Fetcher {
         }
     }
 
-    private static String readAll(InputStream in, String encoding) {
+    private static String readAll(InputStream in, String encoding) throws IOException {
         if (in == null) return "";
         InputStream stream = in;
         try {
@@ -281,12 +321,15 @@ public final class Fetcher {
             while ((n = r.read(buf)) != -1) {
                 sb.append(buf, 0, n);
                 total += n;
-                if (total > MAX_BODY_BYTES) break;
+                if (total > MAX_BODY_BYTES) {
+                    // A truncated page is not a complete response. Propagate a
+                    // failure so the caller reports SKIPPED, never a verdict
+                    // based on partial content.
+                    throw new IOException("body exceeded " + MAX_BODY_BYTES + " bytes");
+                }
             }
             r.close();
             return sb.toString();
-        } catch (IOException e) {
-            return "";
         } finally {
             try { stream.close(); } catch (IOException ignored) { }
         }

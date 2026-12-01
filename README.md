@@ -145,6 +145,14 @@ detection core does not, which is why `bash build.sh` can run on a bare JDK.
 ./gradlew assembleDebug     # -> app/build/outputs/apk/debug/app-debug.apk
 ```
 
+On an **aarch64 host** (ARM Chromebook, Proot/Termux) AGP 8.2.2 still pulls an
+x86-64-only `aapt2` from Maven. If the build fails with "AAPT2 Daemon startup
+failed", wrap that binary in a script that runs it under `qemu-x86_64` with an
+amd64 sysroot and pass the wrapper path as
+`-Pandroid.aapt2FromMavenOverride=/path/to/aapt2-wrapper`. Everything else in
+the toolchain, including the SDK command-line tools, runs natively on aarch64
+when using cmdline-tools 13.0 (the newer 23.0 CLI is x86-64 only).
+
 `.github/workflows/build.yml` does both: `core` runs `build.sh` on a plain JDK,
 then `apk` builds and uploads the APK. **The repo root is this directory** — the
 scripts resolve their own paths and do not expect a parent project.
@@ -154,14 +162,55 @@ renamed core method or a missing string resource fails without an SDK. It does
 **not** replace aapt/gradle: it cannot catch a malformed layout or vector, so
 the first real device build is still the honest test.
 
+## Transport, credentials and release signing
+
+- **HTTPS by default.** A server URL typed without a scheme gets `https://`
+  added by `UnifiedClient`, the Device tab and the Frida tab, all through the
+  same normalizer. `http://127.0.0.1:7080` still works when typed explicitly,
+  for a local or legacy bugXhunter server.
+- **Visible cleartext warning.** When the effective URL starts with `http://`,
+  the Device link status and the Frida status append
+  `WARNING: this server uses http:// ...` because the auth token and results
+  are sent unencrypted. Cleartext traffic is deliberately left permitted in
+  the manifest and `res/xml/network_security_config.xml`; it is an operator
+  opt-in, never a silent fallback. Use HTTPS on any shared network.
+- **Backup disabled.** `android:allowBackup="false"` keeps the app-private
+  preferences (API keys, server token) off cloud backup and device transfer;
+  `res/xml/backup_rules.xml` and `data_extraction_rules.xml` exclude that file
+  as defence in depth. Credentials are never logged and are trimmed on read
+  and write. `EncryptedSharedPreferences` would need minSdk 23 while this app
+  supports API 21, so it is not used.
+- **Release signing is required.** `./gradlew assembleDebug` keeps using the
+  debug keystore. `assembleRelease` / `bundleRelease` fail with an explicit
+  message unless `RELEASE_STORE_FILE`, `RELEASE_STORE_PASSWORD`,
+  `RELEASE_KEY_ALIAS` and `RELEASE_KEY_PASSWORD` are all supplied as Gradle
+  properties (`-P...`) or environment variables, and the keystore file exists.
+  Keep those values and the keystore out of git.
+- **The server side remains HTTP-only in this repo's test setup.** CI starts
+  bugXhunter on `http://127.0.0.1:7080`; the server does not enable TLS by
+  itself. For real use, put TLS in front of it (reverse proxy or tunnel) and
+  configure the app with an `https://` URL.
+
 ## Tests
 
 | Suite | Checks | Covers |
 |---|---|---|
-| `CoreTest` | 30 | signature matching, differential SQLi, soft-404, `%EXT%`, sticky-status regression |
-| `WireTest` | 40 | auth headers, redirect chains and loops, dork pagination, crawler rules |
-| `DorkTest` | 30 | query building, both API response shapes, malformed JSON |
-| `ApiTest` | 192 | core stays Android-safe |
+| `CoreTest` | 35 | signature matching, recaptcha false positives, origin checks, differential SQLi, soft-404, `%EXT%` |
+| `WireTest` | 45 | auth headers, credential stripping on cross-origin redirects, redirect chains and loops, dork pagination |
+| `DorkTest` | 61 | query building, both API response shapes, malformed JSON |
+| `ProviderTest` | 28 | captured Bing/DDG/Mojeek pages and anti-bot detection |
+| `CancelTest` | 13 | cancellation stops the sweep early |
+| `ApiTest` | 297 | core stays Android-safe |
+
+The CI `contract` job runs `app/src/test/java/com/bugtraqapps/bugdeck/ContractTest.java`
+against that local server. It parses the response shapes with the app's own
+parsers: `{"findings":[...]}` and a bare array for remote posture, and
+`{"devices":[...]}` for the Frida device picker, instead of only looking for
+substrings. It also asserts that a wrong token gets HTTP 401 and that
+`remoteDiagnose()` fails loudly instead of pretending there are no findings.
+`build.yml` is the only build workflow now: the duplicate workflows that
+cloned a mutable bugXhunter branch into the build were removed, and the
+companion server is pinned to a reviewed commit SHA.
 
 `FixtureSite` serves a site that reproduces the exact false positives from the
 originals. Start it with `java -cp bugdeck/bin FixtureSite` (port 8731).

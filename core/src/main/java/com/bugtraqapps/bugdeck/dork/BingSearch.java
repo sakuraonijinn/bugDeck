@@ -3,7 +3,6 @@ package com.bugtraqapps.bugdeck.dork;
 import com.bugtraqapps.bugdeck.core.HtmlLinks;
 
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -118,7 +117,7 @@ public final class BingSearch {
         }
 
         try {
-            byte[] raw = Base64.getDecoder().decode(candidate);
+            byte[] raw = Base64Lite.decode(candidate);
             String s = new String(raw, java.nio.charset.StandardCharsets.UTF_8);
             if (s.startsWith("http://") || s.startsWith("https://")) return s;
             return v;   // not a url: return as-is

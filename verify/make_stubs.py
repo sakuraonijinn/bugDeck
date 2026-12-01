@@ -202,6 +202,7 @@ public class TextView extends View {
     public void setTextIsSelectable(boolean selectable) {}
     public void setMovementMethod(android.text.method.MovementMethod m) {}
     public void setSingleLine(boolean single) {}
+    public void setInputType(int type) {}
 }
 """)
 w("android/widget/EditText.java", """
@@ -354,6 +355,14 @@ public interface TextWatcher {
     void beforeTextChanged(CharSequence s, int start, int count, int after);
     void onTextChanged(CharSequence s, int start, int before, int count);
     void afterTextChanged(Editable s);
+}
+""")
+# FridaFragment uses InputType constants for the masked token field.
+w("android/text/InputType.java", """
+package android.text;
+public class InputType {
+    public static final int TYPE_CLASS_TEXT = 1;
+    public static final int TYPE_TEXT_VARIATION_PASSWORD = 128;
 }
 """)
 
@@ -827,6 +836,16 @@ public class JSONArray {
     public String toString() { return JsonStub.writeArray(values); }
 }
 """)
+# UnifiedClient's finders/devices parsers use JSONTokener. It must really
+# parse: the contract test asserts the resulting shapes, not raw substrings.
+w("org/json/JSONTokener.java", """
+package org.json;
+public class JSONTokener {
+    private final String source;
+    public JSONTokener(String source) { this.source = source; }
+    public Object nextValue() throws JSONException { return JsonStub.parse(source); }
+}
+""")
 
 # ---------------------------------------------------------------- material
 w("com/google/android/material/button/MaterialButton.java", """
@@ -947,8 +966,16 @@ public class WebView extends android.view.View {
     public WebView(Context context) { super(context); }
     public android.webkit.WebSettings getSettings() { return new android.webkit.WebSettings(); }
     public void loadUrl(String url) {}
+    // The authenticated Frida page is loaded with an X-Auth-Token header.
+    public void loadUrl(String url, java.util.Map<String, String> extraHeaders) {}
     public void setWebViewClient(WebViewClient client) {}
     public void destroy() {}
+}
+""")
+w("android/webkit/WebResourceRequest.java", """
+package android.webkit;
+public interface WebResourceRequest {
+    android.net.Uri getUrl();
 }
 """)
 w("android/webkit/WebSettings.java", """
@@ -964,6 +991,9 @@ w("android/webkit/WebViewClient.java", """
 package android.webkit;
 import android.view.View;
 public class WebViewClient {
+    // Full-origin guard used before a redirect may load in the WebView.
+    public boolean shouldOverrideUrlLoading(WebView view, String url) { return false; }
+    public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) { return false; }
     public void onPageFinished(WebView view, String url) {}
 }
 """)
@@ -1004,6 +1034,7 @@ public class Uri {
     public static String encode(String s) { return s; }
     public static String encode(String s, String allow) { return s; }
     public static Uri parse(String s) { return new Uri(); }
+    public String getHost() { return ""; }
     public String toString() { return ""; }
 }
 """)
@@ -1068,6 +1099,15 @@ public class ApplicationInfo {
 }
 """)
 
+w("android/content/pm/PackageInfo.java", """
+package android.content.pm;
+public class PackageInfo {
+    public String packageName;
+    public String[] requestedPermissions;
+    public int[] requestedPermissionsFlags;
+}
+""")
+
 w("android/content/pm/PackageManager.java", """
 package android.content.pm;
 import java.util.List;
@@ -1075,9 +1115,19 @@ public class PackageManager {
     public static final int PERMISSION_GRANTED = 0;
     public static final int PERMISSION_DENIED = -1;
     public static final int GET_META_DATA = 128;
+    public static final int GET_PERMISSIONS = 4096;
     public static final int MATCH_DISABLED_COMPONENTS = 512;
+    // In the real SDK this is PackageManager.NameNotFoundException (nested),
+    // not a top-level class.
+    public static class NameNotFoundException extends Exception {
+        public NameNotFoundException() { super(); }
+        public NameNotFoundException(String s) { super(s); }
+    }
     public List<ApplicationInfo> getInstalledApplications(int flags) { return null; }
     public ApplicationInfo getApplicationInfo(String packageName, int flags) { return null; }
+    public PackageInfo getPackageInfo(String packageName, int flags)
+            throws NameNotFoundException { return null; }
+    public int checkPermission(String permission, String packageName) { return PERMISSION_DENIED; }
 }
 """)
 

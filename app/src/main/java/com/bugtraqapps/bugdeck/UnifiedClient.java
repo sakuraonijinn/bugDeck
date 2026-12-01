@@ -3,11 +3,13 @@ package com.bugtraqapps.bugdeck;
 import android.net.Uri;
 
 import com.bugtraqapps.bugdeck.core.Fetcher;
+import com.bugtraqapps.bugdeck.core.Origin;
 import com.bugtraqapps.bugdeck.SecurityCheck;
 
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
+import org.json.JSONTokener;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -22,21 +24,69 @@ import java.util.List;
  */
 public final class UnifiedClient {
 
-    public static final String DEFAULT_PATH = "http://%s:%d";
+    /** Safe default used when the operator types only a host or host:port. */
+    public static final String DEFAULT_PATH = "https://%s:%d";
 
     private final String baseUrl;
     private final String token;
     private final int timeoutMs;
 
     public UnifiedClient(String host, String token, int timeoutMs) {
-        // host may already include scheme and port
-        String h = host.trim();
-        if (!h.startsWith("http://") && !h.startsWith("https://")) {
-            h = "http://" + h;
-        }
-        this.baseUrl = h;
-        this.token = token;
+        // host may already include scheme and port. Only add a scheme when
+        // the operator did not type one: https is the default, while an
+        // explicit http:// is preserved for local/legacy servers (the UI
+        // shows a visible warning for those URLs).
+        this.baseUrl = normalizeHost(host);
+        this.token = token == null ? "" : token.trim();
         this.timeoutMs = timeoutMs;
+    }
+
+    /**
+     * Trim a server address and add https:// when no scheme was typed.
+     *
+     * <p>Shared by the client and both tabs so the effective URL is the same
+     * everywhere. Explicit http:// is deliberately left alone; it is an
+     * operator opt-in, not a fallback.
+     */
+    public static String normalizeHost(String host) {
+        String h = host == null ? "" : host.trim();
+        return hasScheme(h) ? h : "https://" + h;
+    }
+
+    /** The effective URL, including the scheme actually used for requests. */
+    public String baseUrl() { return baseUrl; }
+
+    /**
+     * True when the effective URL is cleartext. The UI uses this to show a
+     * visible warning: the token and response bodies are unencrypted.
+     */
+    public static boolean isCleartextUrl(String url) {
+        return startsWithIgnoreCase(url, "http://");
+    }
+
+    /** Convenience for callers that already hold a client. */
+    public boolean usesCleartext() { return isCleartextUrl(baseUrl); }
+
+    /**
+     * Full-origin check for WebView navigation and redirect guards.
+     *
+     * <p>Host-only comparisons are not enough: a redirect from
+     * {@code https://server/} to {@code http://server:8080/} would still be
+     * treated as "the same server" while dropping the connection to TLS.
+     */
+    public static boolean isSameOrigin(String allowedBaseUrl, String candidateUrl) {
+        return Origin.same(allowedBaseUrl, candidateUrl);
+    }
+
+    private static boolean hasScheme(String url) {
+        return startsWithIgnoreCase(url, "http://")
+                || startsWithIgnoreCase(url, "https://");
+    }
+
+    /** String.regionMatches works at minSdk 21; Locale-based helpers need care. */
+    private static boolean startsWithIgnoreCase(String value, String prefix) {
+        return value != null
+                && value.regionMatches(true, 0, prefix, 0, prefix.length());
     }
 
     // ------------------------------------------------------------------
@@ -63,19 +113,20 @@ public final class UnifiedClient {
     /**
      * Run the posture check on a remote enrolled device.
      *
-     * <p>The server must implement POST /diagnose and return:
-     * <pre>[{"level":"HIGH|MEDIUM|LOW|INFO","category":"…","detail":"…"}, …]</pre>
+     * <p>The server implements GET /diagnose and returns either its native
+     * envelope {@code {"findings":[...],"privileges":"..."}} or a bare array
+     * of findings. Both shapes are accepted here.
      *
-     * <p>Returns an empty list when the server is unreachable, the token is
-     * rejected, or the device has no findings — never null.
+     * <p>Returns an empty list only when the server has no findings. A
+     * transport failure or a non-200 response throws, so the UI can show the
+     * real reason instead of silently reporting "no results" for an auth or
+     * network failure. Never returns null.
      */
     public List<SecurityCheck.Finding> remoteDiagnose(android.content.Context ctx) {
         String url = baseUrl + "/diagnose";
 
-        // Fetcher only does GET; the server-side handler reads the body from
-        // the request stream regardless of method, so a GET with a body works
-        // here. If the server is strict about POST, upgrade this to a raw
-        // HttpURLConnection call.
+        // The server exposes /diagnose as GET; Fetcher only does GET, which
+        // matches the route exactly.
         Fetcher.Fetch f = Fetcher.get(url,
                 new Fetcher.Opts().ua(Fetcher.DEFAULT_UA).timeout(timeoutMs)
                         .header("X-Auth-Token", token));
@@ -86,6 +137,14 @@ public final class UnifiedClient {
             throw new RuntimeException("diagnose failed: HTTP " + f.status);
         }
         return parseFindings(f.body);
+    }
+
+    /** HTTP status from /status, or 0 when the request never completed. */
+    public int statusCode() {
+        Fetcher.Fetch f = Fetcher.get(baseUrl + "/status",
+                new Fetcher.Opts().ua(Fetcher.DEFAULT_UA).timeout(timeoutMs)
+                        .header("X-Auth-Token", token));
+        return f.ok() ? f.status : 0;
     }
 
         // ------------------------------------------------------------------
@@ -149,19 +208,33 @@ public final class UnifiedClient {
     }
 
     /**
-     * Execute a Frida script on a process.
+     * Execute a Frida script on a process on the local device.
      * @param script The JavaScript code to execute
      * @param process The target process name or PID
      * @return JSON result or null on failure
      */
     public String fridaExecuteScript(String script, String process) {
+        return fridaExecuteScript(script, process, "local");
+    }
+
+    /**
+     * Execute a Frida script on a process on a selected device.
+     * @param script The JavaScript code to execute
+     * @param process The target process name or PID
+     * @param device The device id from /frida/devices, or "local"
+     * @return JSON result or null on failure
+     */
+    public String fridaExecuteScript(String script, String process, String device) {
         try {
             JSONObject payload = new JSONObject();
             // The server takes "target" for the process and accepts the
-            // script as source text, so both are sent.
+            // script as source text, so both are sent. "device" selects
+            // which Frida device the server runs it against.
             payload.put("target", process);
             payload.put("process", process);
             payload.put("script", script);
+            payload.put("device", device == null || device.trim().isEmpty()
+                    ? "local" : device.trim());
             Fetcher.Fetch f = post(baseUrl + "/frida/script", payload.toString(),
                     new Fetcher.Opts().ua(Fetcher.DEFAULT_UA).timeout(timeoutMs)
                             .header("X-Auth-Token", token));
@@ -217,9 +290,24 @@ public final class UnifiedClient {
         List<SecurityCheck.Finding> out = new ArrayList<>();
         if (raw == null || raw.trim().isEmpty()) return out;
         try {
-            JSONArray arr = new JSONArray(raw);
+            Object parsed = new JSONTokener(raw).nextValue();
+            JSONArray arr;
+            if (parsed instanceof JSONObject) {
+                // bugXhunter's /diagnose returns {"findings": [...], ...}.
+                JSONObject envelope = (JSONObject) parsed;
+                arr = envelope.optJSONArray("findings");
+                if (arr == null) arr = envelope.optJSONArray("results");
+            } else if (parsed instanceof JSONArray) {
+                // Accept a bare array for older/other servers.
+                arr = (JSONArray) parsed;
+            } else {
+                return out;
+            }
+            if (arr == null) return out;
             for (int i = 0; i < arr.length(); i++) {
-                JSONObject e = arr.getJSONObject(i);
+                Object item = arr.get(i);
+                if (!(item instanceof JSONObject)) continue;
+                JSONObject e = (JSONObject) item;
                 String lvl = e.optString("level", "INFO").toUpperCase(java.util.Locale.US);
                 SecurityCheck.Finding.Level level;
                 try { level = SecurityCheck.Finding.Level.valueOf(lvl); }
@@ -232,6 +320,46 @@ public final class UnifiedClient {
             }
         } catch (JSONException e) {
             // malformed response — return what we have, don't crash the UI
+        }
+        return out;
+    }
+
+    /**
+     * Parse /frida/devices into spinner ids.
+     *
+     * <p>Accepts bugXhunter's {@code {"devices": [...]}} envelope and a bare
+     * array, matching the two shapes the contract test checks. This lives in
+     * the client rather than in the Fragment so the parser can be exercised
+     * by the contract test without an Android device.
+     */
+    static List<String> parseDeviceIds(String raw) {
+        List<String> out = new ArrayList<>();
+        if (raw == null || raw.trim().isEmpty()) return out;
+        try {
+            Object parsed = new JSONTokener(raw).nextValue();
+            JSONArray arr;
+            if (parsed instanceof JSONObject) {
+                arr = ((JSONObject) parsed).optJSONArray("devices");
+            } else if (parsed instanceof JSONArray) {
+                arr = (JSONArray) parsed;
+            } else {
+                return out;
+            }
+            if (arr == null) return out;
+            for (int i = 0; i < arr.length(); i++) {
+                Object item = arr.get(i);
+                if (item instanceof JSONObject) {
+                    JSONObject o = (JSONObject) item;
+                    String id = o.optString("id",
+                            o.optString("device", o.optString("name", "")));
+                    if (!id.trim().isEmpty()) out.add(id.trim());
+                } else if (item != null) {
+                    out.add(String.valueOf(item));
+                }
+            }
+        } catch (JSONException e) {
+            // A body that is not a JSON device list is not a device list.
+            out.clear();
         }
         return out;
     }

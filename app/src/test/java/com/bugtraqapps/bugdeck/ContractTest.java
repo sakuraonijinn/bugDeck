@@ -1,6 +1,10 @@
 package com.bugtraqapps.bugdeck;
 
-import com.bugtraqapps.bugdeck.core.Fetcher;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.util.List;
 
 /**
  * Contract test between the Android app's client and the bugXhunter server.
@@ -8,10 +12,11 @@ import com.bugtraqapps.bugdeck.core.Fetcher;
  * <p>This is the real {@link UnifiedClient}, not a re-implementation, so a
  * change to either side that breaks the contract fails here.
  *
- * <p>The checks look at the raw response bodies rather than parsing them.
- * The thing under test is the wire contract between the two sides; how
- * the body is parsed is org.json's business, and the compile-only stubs
- * used for the local typecheck do not implement a parser.
+ * <p>The suite has two halves: fixed-body parser checks (no server needed)
+ * and wire checks against a locally started server. Both parse JSON with the
+ * same org.json classes the app uses; the repo's compile-only stubs are
+ * functional, so these assertions work without an Android SDK. Raw substring
+ * checks remain only where the body is not JSON (for example an auth error).
  *
  * <p>Usage: ContractTest &lt;host&gt; &lt;token&gt;
  */
@@ -25,6 +30,11 @@ public final class ContractTest {
             System.err.println("usage: ContractTest <host> <token>");
             System.exit(2);
         }
+
+        // 0. URL and JSON shape checks. These are the two-part suite's
+        //    offline half: they run even before any socket is opened.
+        checkParsers();
+
         String host = args[0];
         String token = args[1];
         UnifiedClient client = new UnifiedClient(host, token, 10000);
@@ -32,11 +42,11 @@ public final class ContractTest {
         // 1. The link check.
         check("health reports the server is up", client.health());
 
-        // 2. Device list.
+        // 2. Device list, parsed with the app's own device parser.
         String devices = client.fridaDevicesJson();
         check("fridaDevicesJson returns a body", devices != null);
         check("device list carries a devices key",
-                devices != null && devices.contains("\"devices\""));
+                jsonArrayField(devices, "devices") != null);
 
         // 3. Process list, with and without a device.
         String procs = client.fridaProcessesJson("local");
@@ -44,31 +54,20 @@ public final class ContractTest {
         check("process list echoes the device",
                 procs != null && procs.contains("\"device\""));
         check("process list carries a processes key",
-                procs != null && procs.contains("\"processes\""));
+                jsonArrayField(procs, "processes") != null);
 
         // 4. Script execution, as source text, with the "process" field
         //    name the app uses.
         String exec = client.fridaExecuteScript("console.log('contract-test');",
                 "com.example.app");
         check("fridaExecuteScript returns a body", exec != null);
+        String resultId = jsonStringField(exec, "result_id");
         check("script execution returns a result_id",
-                exec != null && exec.contains("\"result_id\""));
+                resultId != null && !resultId.isEmpty());
         check("script execution echoes the target",
                 exec != null && exec.contains("com.example.app"));
 
         // 5. Fetching that result back by id.
-        String resultId = null;
-        if (exec != null) {
-            int at = exec.indexOf("\"result_id\"");
-            if (at >= 0) {
-                int colon = exec.indexOf(':', at);
-                int quote = exec.indexOf('"', colon + 1);
-                int end = exec.indexOf('"', quote + 1);
-                if (quote > 0 && end > quote) {
-                    resultId = exec.substring(quote + 1, end);
-                }
-            }
-        }
         check("the result id could be read", resultId != null);
         if (resultId != null) {
             String result = client.fridaGetResult(resultId);
@@ -89,16 +88,122 @@ public final class ContractTest {
         check("hook script is JavaScript",
                 hook != null && hook.contains("Java.perform"));
 
-        // 8. A bad token is rejected, so the app can tell the link is
-        //    authenticated rather than merely down.
+        // 8. The real /diagnose body must parse through the same parser the
+        //    Device tab uses, not merely contain the word "findings".
+        try {
+            check("remoteDiagnose parses the server body",
+                    client.remoteDiagnose(null) != null);
+        } catch (RuntimeException e) {
+            check("remoteDiagnose parses the server body", false);
+        }
+
+        // 9. A bad token is rejected with the documented status, so the app
+        //    can tell the link is authenticated rather than merely down.
         UnifiedClient bad = new UnifiedClient(host, "wrong-token", 5000);
-        check("wrong token is rejected", bad.statusJson() == null
-                || bad.statusJson().contains("unauthorized"));
+        check("wrong token gets HTTP 401", bad.statusCode() == 401);
+        String badBody = bad.statusJson();
+        check("wrong token body reports unauthorized", badBody != null
+                && badBody.contains("unauthorized"));
+        try {
+            bad.remoteDiagnose(null);
+            check("wrong token makes remoteDiagnose fail loudly", false);
+        } catch (RuntimeException expected) {
+            check("wrong token makes remoteDiagnose fail loudly",
+                    expected.getMessage() != null
+                            && expected.getMessage().contains("HTTP 401"));
+        }
 
         System.out.println();
         System.out.println(passed + " passed, " + failed + " failed");
         if (failed > 0) {
             System.exit(1);
+        }
+    }
+
+    /** Offline assertions for the JSON shapes both sides of the suite send. */
+    private static void checkParsers() {
+        // HTTPS is the default for a schemeless host; an explicit http:// is
+        // preserved and reported as cleartext so the UI can warn about it.
+        String implicit = new UnifiedClient("example.test:7080", "t", 1000).baseUrl();
+        check("schemeless host defaults to https", implicit.startsWith("https://"));
+        String explicit = new UnifiedClient("http://example.test:7080", "t", 1000).baseUrl();
+        check("explicit http:// is preserved", explicit.startsWith("http://"));
+        check("explicit http:// is flagged as cleartext",
+                UnifiedClient.isCleartextUrl(explicit));
+        check("https is not flagged as cleartext",
+                !UnifiedClient.isCleartextUrl(
+                        new UnifiedClient("https://example.test", "t", 1000).baseUrl()));
+
+        check("same origin keeps scheme, host and port",
+                UnifiedClient.isSameOrigin("https://example.test:7080/",
+                        "https://EXAMPLE.test:7080/frida/page"));
+        check("default https port matches its explicit form",
+                UnifiedClient.isSameOrigin("https://example.test",
+                        "https://example.test:443/page"));
+        check("https to http is a different origin",
+                !UnifiedClient.isSameOrigin("https://example.test",
+                        "http://example.test/page"));
+        check("different port is a different origin",
+                !UnifiedClient.isSameOrigin("https://example.test:7080",
+                        "https://example.test:7081/page"));
+
+        // bugXhunter's native /diagnose envelope.
+        String envelope = "{\"findings\":[{\"level\":\"high\",\"category\":\"root\","
+                + "\"detail\":\"su found\"}],\"privileges\":\"shell\"}";
+        List<SecurityCheck.Finding> fromEnvelope = UnifiedClient.parseFindings(envelope);
+        check("parseFindings reads a findings envelope", fromEnvelope.size() == 1);
+        check("parseFindings keeps envelope fields", fromEnvelope.size() == 1
+                && fromEnvelope.get(0).level == SecurityCheck.Finding.Level.HIGH
+                && "root".equals(fromEnvelope.get(0).category)
+                && "su found".equals(fromEnvelope.get(0).detail));
+
+        // Older/other servers return a bare array.
+        String bare = "[{\"level\":\"medium\",\"category\":\"network\","
+                + "\"detail\":\"open port\"}]";
+        List<SecurityCheck.Finding> fromArray = UnifiedClient.parseFindings(bare);
+        check("parseFindings reads a bare array", fromArray.size() == 1);
+        check("parseFindings keeps array fields", fromArray.size() == 1
+                && fromArray.get(0).level == SecurityCheck.Finding.Level.MEDIUM
+                && "network".equals(fromArray.get(0).category)
+                && "open port".equals(fromArray.get(0).detail));
+
+        // Malformed bodies must not invent findings or throw at the UI.
+        check("parseFindings tolerates junk",
+                UnifiedClient.parseFindings("not json").isEmpty());
+
+        // /frida/devices: the envelope the server sends and a bare array.
+        List<String> devices = UnifiedClient.parseDeviceIds(
+                "{\"devices\":[{\"id\":\"local\"},{\"device\":\"usb-1\"},"
+                + "{\"name\":\"net-2\"},\"raw-3\"]}");
+        check("device parser reads a devices envelope", devices.size() == 4
+                && "local".equals(devices.get(0))
+                && "usb-1".equals(devices.get(1))
+                && "net-2".equals(devices.get(2))
+                && "raw-3".equals(devices.get(3)));
+        List<String> bareDevices = UnifiedClient.parseDeviceIds(
+                "[{\"id\":\"bare-1\"},\"bare-2\"]");
+        check("device parser reads a bare array", bareDevices.size() == 2
+                && "bare-1".equals(bareDevices.get(0))
+                && "bare-2".equals(bareDevices.get(1)));
+        check("device parser tolerates junk",
+                UnifiedClient.parseDeviceIds("not json").isEmpty());
+    }
+
+    private static JSONArray jsonArrayField(String body, String key) {
+        if (body == null) return null;
+        try {
+            return new JSONObject(body).optJSONArray(key);
+        } catch (JSONException e) {
+            return null;
+        }
+    }
+
+    private static String jsonStringField(String body, String key) {
+        if (body == null) return null;
+        try {
+            return new JSONObject(body).optString(key, "");
+        } catch (JSONException e) {
+            return null;
         }
     }
 

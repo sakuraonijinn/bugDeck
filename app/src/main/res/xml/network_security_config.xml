@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- HTTPS is the default for every schemeless host in the app. Cleartext
+         remains permitted here only so an operator can opt in explicitly by
+         typing http:// for a local or legacy bugXhunter server; the Device
+         and Frida tabs show a visible warning for those URLs. Domain-specific
+         rules are not possible because the server address is entered at
+         runtime. Keep the platform trust anchors unchanged. -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

@@ -10,8 +10,6 @@ import android.os.Process;
 import android.provider.Settings;
 import android.util.Log;
 
-import androidx.core.content.ContextCompat;
-
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.InputStreamReader;
@@ -27,7 +25,7 @@ import java.util.regex.Pattern;
  *
  * <p>Runs without root and reports what it can see from app-level permissions.
  * Rooted or managed devices expose more; this is a baseline, not a forensic
- * sweep. For remote targets, see {@link UnifiedClient#remoteDiagnose(String)}.
+ * sweep. For remote targets, see {@link UnifiedClient#remoteDiagnose(android.content.Context)}.
  */
 public final class SecurityCheck {
 
@@ -94,7 +92,11 @@ public final class SecurityCheck {
                 }
             }
         }
-        if (out.stream().noneMatch(f -> f.category.equals("root"))) {
+        boolean hasRoot = false;
+        for (Finding f : out) {
+            if ("root".equals(f.category)) { hasRoot = true; break; }
+        }
+        if (!hasRoot) {
             out.add(new Finding(Finding.Level.INFO, "root",
                     "no common su indicators found (app-level check only)"));
         }
@@ -112,8 +114,11 @@ public final class SecurityCheck {
                 java.lang.reflect.Method m = sp.getMethod("get", String.class);
                 String val = (String) m.invoke(null, prop);
                 if (val != null && !val.isEmpty()) {
-                    if ("1".equals(val) && (prop.equals("ro.secure")
-                            || prop.equals("ro.debuggable"))) {
+                    if (("1".equals(val) && prop.equals("ro.debuggable"))
+                            || ("0".equals(val) && prop.equals("ro.secure"))
+                            || ("userdebug".equals(val) || "eng".equals(val))) {
+                        // ro.secure=1 means ADB is restricted (the safe value);
+                        // ro.secure=0 and ro.debuggable=1 are the risky ones.
                         out.add(new Finding(Finding.Level.HIGH, "system",
                                 prop + "=" + val));
                     } else if ("1".equals(val) && prop.equals("ro.kernel.qemu")) {
@@ -175,12 +180,23 @@ public final class SecurityCheck {
             "android.permission.ACCESSIBILITY_SERVICE"
         };
         Set<String> flagged = new LinkedHashSet<>();
+        List<String> riskyList = java.util.Arrays.asList(risky);
         for (ApplicationInfo ai : apps) {
             if (ai.uid == Process.myUid()) continue; // skip self
-            PackageManager permMgr = pm;
+            // requestedPermissions is on PackageInfo, not ApplicationInfo;
+            // getPackageInfo(..., GET_PERMISSIONS) is the public SDK API.
+            android.content.pm.PackageInfo pi;
+            try {
+                pi = pm.getPackageInfo(ai.packageName, PackageManager.GET_PERMISSIONS);
+            } catch (PackageManager.NameNotFoundException e) {
+                continue; // package vanished mid-scan
+            }
+            if (pi == null || pi.requestedPermissions == null) continue;
             StringBuilder sb = new StringBuilder();
-            for (String r : risky) {
-                if (ContextCompat.checkSelfPermission(ctx, r)
+            for (String r : pi.requestedPermissions) {
+                if (!riskyList.contains(r)) continue;
+                // Ask about THIS package, not about our own process.
+                if (pm.checkPermission(r, ai.packageName)
                         == PackageManager.PERMISSION_GRANTED) {
                     sb.append(r.substring(r.lastIndexOf('.') + 1)).append(" ");
                 }
@@ -238,9 +254,11 @@ public final class SecurityCheck {
             int shown = 0;
             for (String s : suspicious) {
                 if (++shown > 5) break;
+                String lower = s.toLowerCase(java.util.Locale.US);
                 Finding.Level lvl = Finding.Level.MEDIUM;
-                if (s.contains("frida")) lvl = Finding.Level.HIGH;
-                else if (s.contains("su")) lvl = Finding.Level.CRITICAL;
+                if (lower.contains("frida")) lvl = Finding.Level.HIGH;
+                else if (lower.contains("xhunter")) lvl = Finding.Level.MEDIUM;
+                else if (lower.contains("su")) lvl = Finding.Level.CRITICAL;
                 out.add(new Finding(lvl, "processes", s));
             }
             if (suspicious.size() > 5) {
@@ -280,8 +298,7 @@ new java.io.FileInputStream(new java.io.File("/proc/net/tcp"))));
         Set<Integer> suspicious = new LinkedHashSet<>();
         for (String s : listeners) {
             int port = Integer.parseInt(s);
-            if (port > 1024 && port != 8080 && port != 7080 && port != 9090
-                    && port != 27042) {
+            if (port > 1024 && port != 8080 && port != 7080 && port != 9090) {
                 suspicious.add(port);
             }
         }
@@ -289,8 +306,13 @@ new java.io.FileInputStream(new java.io.File("/proc/net/tcp"))));
             out.add(new Finding(Finding.Level.INFO, "network",
                     "no TCP listeners detected"));
         } else {
+            StringBuilder ports = new StringBuilder();
+            for (int i = 0; i < listeners.size(); i++) {
+                if (i > 0) ports.append(',');
+                ports.append(listeners.get(i));
+            }
             out.add(new Finding(Finding.Level.INFO, "network",
-                    "listening on ports: " + String.join(",", listeners)));
+                    "listening on ports: " + ports));
             if (!suspicious.isEmpty()) {
                 for (int p : suspicious) {
                     out.add(new Finding(Finding.Level.MEDIUM, "network",
